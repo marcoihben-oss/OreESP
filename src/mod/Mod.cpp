@@ -1,6 +1,7 @@
 #include "mod/Mod.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <exception>
 #include <string>
@@ -45,6 +46,23 @@ void clampConfig(ModConfig &cfg) {
     cfg.scanIntervalTicks = std::clamp(cfg.scanIntervalTicks, 4, 40);
     cfg.maxVeins = std::clamp(cfg.maxVeins, 16, 200);
     cfg.lineWidth = std::clamp(cfg.lineWidth, 1.0, 4.0);
+}
+
+// Reacts only to the "click" event if the SDK enum has one; otherwise every
+// event counts (the debounce in handleButtonEvent filters press/release pairs).
+template <typename E>
+bool isClickEvent(E event) {
+    if constexpr (requires { E::Click; }) {
+        return event == E::Click;
+    } else {
+        return true;
+    }
+}
+
+std::int64_t nowMs() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
 }
 
 void pushSettings() {
@@ -171,6 +189,8 @@ bool Mod::enable() {
                 .registerModule();
 
         mRegistered.store(moduleOk, std::memory_order_release);
+        if (moduleOk)
+            registerToggleButton();
         pushSettings();
         const bool hookOk = GameHook::get().start();
         mRunning.store(true, std::memory_order_release);
@@ -190,6 +210,7 @@ bool Mod::disable() {
         offCfg.enabled = false;
         GameHook::get().applyConfig(offCfg);
         GameHook::get().stop();
+        unregisterToggleButton();
         if (mRegistered.exchange(false, std::memory_order_acq_rel)) {
             pl::modmenu::unregisterModule(kModuleId);
         }
@@ -208,6 +229,7 @@ bool Mod::unload() {
         offCfg.enabled = false;
         GameHook::get().applyConfig(offCfg);
         GameHook::get().stop();
+        unregisterToggleButton();
         if (mRegistered.exchange(false, std::memory_order_acq_rel)) {
             pl::modmenu::unregisterModule(kModuleId);
         }
@@ -219,6 +241,61 @@ bool Mod::unload() {
         log().error("unload() failed: {}", ex.what());
         return false;
     }
+}
+
+bool Mod::registerToggleButton() {
+    if (mButtonRegistered.load(std::memory_order_acquire))
+        return true;
+
+    pl::modmenu::ButtonBuilder builder(kToggleButtonId, "Ore ESP");
+    if (auto *self = Mod::self())
+        builder.modId(self->getId());
+
+    const bool ok =
+        builder.moduleId(kModuleId)
+            .label("ORE")
+            .androidKeyCode(0)
+            .behavior(pl::modmenu::ButtonBehavior::Click)
+            .onEvent([](std::string_view buttonId,
+                        pl::modmenu::ButtonEvent event, float value) {
+                Mod::handleButtonEvent(buttonId, event, value);
+            })
+            .registerButton();
+
+    mButtonRegistered.store(ok, std::memory_order_release);
+    log().info("toggle button registered={}", ok);
+    return ok;
+}
+
+void Mod::unregisterToggleButton() {
+    if (mButtonRegistered.exchange(false, std::memory_order_acq_rel)) {
+        pl::modmenu::unregisterButton(kToggleButtonId);
+    }
+}
+
+void Mod::handleButtonEvent(std::string_view buttonId,
+                            pl::modmenu::ButtonEvent event, float /*value*/) {
+    if (buttonId != kToggleButtonId)
+        return;
+    if (!isClickEvent(event))
+        return;
+
+    auto &mod = Mod::instance();
+
+    // Ignore duplicate events from a single tap (press + release).
+    const std::int64_t now = nowMs();
+    const std::int64_t last = mod.mLastButtonMs.load(std::memory_order_relaxed);
+    if (last != 0 && (now - last) < 150)
+        return;
+    mod.mLastButtonMs.store(now, std::memory_order_relaxed);
+
+    // IMPORTANT: Never call pl::modmenu::* in here (same rule as handleToggle):
+    // button callbacks may run on the UI thread inside libpreloader's lock.
+    auto cfg = mod.configSnapshot();
+    cfg.enabled = !cfg.enabled;
+    mod.writeConfig(cfg);
+    pushSettings();
+    mod.log().info("toggle button -> {}", cfg.enabled ? "ON" : "OFF");
 }
 
 void Mod::handleToggle(std::string_view moduleId, bool enabled) {

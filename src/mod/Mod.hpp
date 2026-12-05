@@ -6,6 +6,7 @@
  */
 
 #include <atomic>
+#include <cstdint>
 #include <mutex>
 #include <optional>
 #include <string_view>
@@ -19,6 +20,7 @@
 namespace oreesp {
 
 inline constexpr const char *kModuleId = "oreesp.main";
+inline constexpr const char *kToggleButtonId = "oreesp.toggle";
 inline constexpr const char *kLogTag = "Ore ESP";
 
 class Mod {
@@ -44,6 +46,13 @@ private:
     std::optional<pl::config::ConfigFile<ModConfig>> mConfigFile;
     std::atomic<bool> mRunning{false};
     std::atomic<bool> mRegistered{false};
+    std::atomic<bool> mButtonRegistered{false};
+    std::atomic<std::int64_t> mLastButtonMs{0};
+
+    bool registerToggleButton();
+    void unregisterToggleButton();
+    static void handleButtonEvent(std::string_view buttonId,
+                                  pl::modmenu::ButtonEvent event, float value);
 
     static void handleToggle(std::string_view moduleId, bool enabled);
     static void handleConfigChanged(std::string_view moduleId,
