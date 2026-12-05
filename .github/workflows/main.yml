@@ -1,0 +1,40 @@
+name: Build OreESP
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    env:
+      # Leer lassen: das Skript laedt dann selbst das passende NDK r28c
+      ANDROID_NDK_HOME: ""
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tools installieren
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build g++ python3-pip
+          pip install --break-system-packages pyelftools
+
+      - name: NDK-Cache
+        uses: actions/cache@v4
+        with:
+          path: .cache/ndk
+          key: ndk-r28c
+
+      - name: Bootstrap (SDK + NDK laden)
+        run: ./scripts/bootstrap.sh
+
+      - name: Bauen
+        run: ./scripts/build.sh --clean
+
+      - name: .levipack hochladen
+        uses: actions/upload-artifact@v4
+        with:
+          name: OreESP-levipack
+          path: packages/*.levipack
+          if-no-files-found: error
